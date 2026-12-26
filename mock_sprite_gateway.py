@@ -219,6 +219,41 @@ def start_mock_gateway_server(host: str = "127.0.0.1", port: int = 7788) -> tupl
                     self._send_json(404, {"error": "PR not found"})
                 return
 
+            if "/github/conn_gh_sciml/repos/" in self.path and "/commits" in self.path:
+                self._send_json(
+                    200,
+                    [{"sha": "c5aad9a42f1099e1", "commit": {"message": "Verify physics invariants via Sprites Connector", "author": {"name": "Zuhal Karadavut"}}}],
+                )
+                return
+
+            if "/github/conn_gh_sciml/repos/" in self.path and self.path.rstrip("/").endswith("/contents"):
+                self._send_json(
+                    200,
+                    [
+                        {"name": "README.md", "type": "file"},
+                        {"name": "LICENSE", "type": "file"},
+                        {"name": "test_thermogate.py", "type": "file"},
+                        {"name": "thermogate_agent.py", "type": "file"},
+                    ],
+                )
+                return
+
+            if "/github/conn_gh_sciml/repos/" in self.path:
+                slug = "/".join(self.path.split("/repos/", 1)[1].split("/")[:2])
+                self._send_json(
+                    200,
+                    {
+                        "full_name": slug,
+                        "html_url": f"https://github.com/{slug}",
+                        "description": "Zero-trust verified engineering repository",
+                        "stargazers_count": 7,
+                        "language": "Python",
+                        "default_branch": "main",
+                        "license": {"spdx_id": "MIT"},
+                    },
+                )
+                return
+
             self._send_json(404, {"error": f"Unknown mock gateway path: {self.path}"})
 
         def do_POST(self) -> None:

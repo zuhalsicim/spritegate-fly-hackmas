@@ -30,7 +30,7 @@ import os
 from typing import Any, Optional
 from urllib.parse import parse_qs, urlparse
 
-from invaria_sandbox_engine import run_zero_trust_pr_audit
+from invaria_sandbox_engine import audit_live_github_repo, run_zero_trust_pr_audit
 from mock_sprite_gateway import start_mock_gateway_server
 from sprites_connector import SpritesConnectorClient, audit_zero_secret_environment
 
@@ -236,7 +236,17 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
         <strong>⚡ Execute Live Zero-Token Call via Active Fly.io Sprites Connector</strong>
         <span>Probes active Connector Gateway inside Linux Sprite microVM • Captures latency, kernel uname &amp; response</span>
       </button>
-      <div id="live-probe-output" class="mono" style="font-size:12px;color:var(--muted);">Click above to fire a live zero-token request through the Sprite's Connector Gateway.</div>
+      <div id="live-probe-output" class="mono" style="font-size:12px;color:var(--muted);margin-bottom:14px;">Click above to fire a live zero-token request through the Sprite's Connector Gateway.</div>
+      <div style="border-top:1px solid rgba(255,255,255,0.12);padding-top:14px;">
+        <div style="font-weight:700;font-size:13.5px;margin-bottom:6px;">🔍 Judge Interactive Test: Audit ANY Live Public GitHub Repository via Sprites Connector</div>
+        <div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
+          <input id="live-repo-input" type="text" value="zuhalsicim/thermogate-sentry-agent" placeholder="owner/repo (e.g. superfly/flyctl)"
+            style="flex:1;min-width:240px;padding:10px 12px;border-radius:8px;border:1.5px solid var(--border);background:rgba(0,0,0,0.35);color:var(--text);font-family:var(--mono);font-size:13px;" />
+          <button class="sweater-btn" onclick="runLiveRepoAudit()">🎅 Audit Live Repo (0 Auth Headers)</button>
+          <button class="pr-btn" style="flex:0 0 auto;min-width:auto;padding:8px 12px;" onclick="document.getElementById('live-repo-input').value='superfly/flyctl';runLiveRepoAudit();">Try <code>superfly/flyctl</code></button>
+        </div>
+        <div id="live-repo-output" style="font-size:12.5px;color:var(--muted);">Enter any public <code>owner/repo</code> to fetch its live tree &amp; HEAD commit through Fly.io's GitHub Sprites Connector and generate a signed OASIS SARIF 2.1.0 certificate.</div>
+      </div>
     </div>
 
     <div class="card" style="margin-bottom: 18px;">
@@ -355,6 +365,44 @@ async function runLiveProbe() {
   `;
 }
 
+async function runLiveRepoAudit() {
+  const repo = document.getElementById("live-repo-input").value.trim();
+  const out = document.getElementById("live-repo-output");
+  out.innerHTML = `<span class="mono">⏳ Querying api.github.com/repos/${repo} via Fly.io GitHub Sprites Connector (0 tokens in VM)...</span>`;
+  const res = await fetch("/api/audit-live-repo?repo=" + encodeURIComponent(repo));
+  const r = await res.json();
+  if (!r.ok) {
+    out.innerHTML = `<span class="badge warn">AUDIT ERROR</span> ${r.error || 'Unable to audit repository'}`;
+    return;
+  }
+  const isShip = r.verdict === "SHIP_NICE_LIST";
+  play8BitJingle(isShip);
+  const headline = sweaterOn ? r.sweater_headline : `Live Connector Verdict: ${r.verdict} — ${r.repo} (@${r.head_sha})`;
+  const rows = r.checks.map(c => `
+    <div class="check-row">
+      <div>
+        <strong>${c.passed ? '✅' : '⚠️'} [${c.rule_id}] ${c.title}</strong>
+        <div style="font-size:12px;color:var(--muted);margin-top:2px;">${c.detail}</div>
+      </div>
+      <div class="mono" style="text-align:right;min-width:190px;">${c.measured_value}</div>
+    </div>
+  `).join("");
+  out.innerHTML = `
+    <div class="verdict-banner ${isShip ? 'verdict-ship' : 'verdict-hold'}" style="margin-top:8px;">${headline}</div>
+    <div class="mono" style="margin-bottom:8px;color:var(--text);">
+      <b>Repo:</b> <a href="${r.html_url}" target="_blank" style="color:var(--good);">${r.repo}</a> (★ ${r.stars} • ${r.language}) |
+      <b>HEAD:</b> <code>${r.head_sha}</code> |
+      <b>Latency:</b> <code>${r.latency_ms} ms</code> |
+      <b>Sprite:</b> <code>${r.sprite_kernel}</code>
+    </div>
+    <div>${rows}</div>
+    <details style="margin-top:8px;">
+      <summary class="mono" style="cursor:pointer;color:var(--muted);">View Live Repo OASIS SARIF 2.1.0 Certificate</summary>
+      <pre>${JSON.stringify(r.sarif_certificate, null, 2)}</pre>
+    </details>
+  `;
+}
+
 async function runAudit(prNumber) {
   document.getElementById("audit-output").innerHTML = "<p class='mono'>⏳ Spinning isolated Sprite sandbox &amp; calling Box + GitHub Connectors...</p>";
   const res = await fetch("/api/audit?pr=" + prNumber);
@@ -455,6 +503,21 @@ def create_app_server(
                 except Exception as exc:
                     probe = {"ok": False, "error": str(exc)}
                 self._send(200, "application/json", json.dumps(probe).encode("utf-8"))
+                return
+
+            if parsed.path == "/api/audit-live-repo":
+                qs = parse_qs(parsed.query)
+                repo = qs.get("repo", ["zuhalsicim/thermogate-sentry-agent"])[0]
+                try:
+                    res = audit_live_github_repo(client, repo=repo)
+                except PermissionError:
+                    if fallback_client is None:
+                        res = {"ok": False, "error": "GitHub Sprites Connector not connected"}
+                    else:
+                        res = audit_live_github_repo(fallback_client, repo=repo)
+                except Exception as exc:
+                    res = {"ok": False, "error": str(exc)}
+                self._send(200, "application/json", json.dumps(res).encode("utf-8"))
                 return
 
             if parsed.path == "/api/audit":

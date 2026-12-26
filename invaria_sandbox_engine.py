@@ -389,3 +389,140 @@ def run_zero_trust_pr_audit(
         box_writeback_receipt=box_receipt,
         github_writeback_receipt=gh_receipt,
     )
+
+
+def audit_live_github_repo(
+    client: SpritesConnectorClient,
+    repo: str,
+) -> Dict[str, Any]:
+    """
+    Audits ANY real live public GitHub repository (`owner/name`) strictly through
+    the Fly.io GitHub OAuth Sprites Connector (`Authorization: NONE`, zero tokens
+    in `/proc/self/environ`), emitting a live 5-gate Nice-List/Coal-List verdict
+    and OASIS SARIF 2.1.0 Compliance Certificate.
+    """
+    import platform
+    import re
+    import time
+
+    clean_repo = repo.strip().strip("/")
+    if clean_repo.startswith("https://github.com/"):
+        clean_repo = clean_repo[len("https://github.com/"):].strip("/")
+    parts = clean_repo.split("/")
+    if len(parts) < 2 or not re.match(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", f"{parts[0]}/{parts[1]}"):
+        raise ValueError(f"Invalid GitHub owner/repo identifier: {repo!r}")
+    clean_repo = f"{parts[0]}/{parts[1]}"
+
+    t0 = time.perf_counter()
+    attestation = audit_zero_secret_environment(client.gateway_root)
+
+    repo_meta = client.call_provider("github", f"repos/{clean_repo}", method="GET")
+    commits = client.call_provider("github", f"repos/{clean_repo}/commits?per_page=1", method="GET")
+    contents = client.call_provider("github", f"repos/{clean_repo}/contents", method="GET")
+    elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+
+    head_commit = commits[0] if isinstance(commits, list) and commits else {}
+    head_sha = str(head_commit.get("sha") or "unknown")[:12]
+    commit_info = head_commit.get("commit") or {}
+    head_msg = (commit_info.get("message") or "").splitlines()[0][:100]
+    head_author = ((commit_info.get("author") or {}).get("name")) or "unknown"
+
+    file_names = [
+        str(item.get("name", ""))
+        for item in (contents if isinstance(contents, list) else [])
+        if isinstance(item, dict)
+    ]
+    lower_files = {fn.lower() for fn in file_names}
+
+    secret_leaks = [
+        fn for fn in file_names
+        if fn.lower() in {".env", ".env.production", "id_rsa", "credentials.json", "secrets.json"}
+        or fn.lower().endswith((".pem", ".p12", ".key"))
+    ]
+    has_tests_or_ci = any(
+        fn.lower().startswith("test")
+        or fn.lower().endswith(("_test.py", "_test.go", ".spec.ts"))
+        or fn.lower() in {"tests", ".github", "pytest.ini", "tox.ini", "cargo.toml", "go.mod", "package.json", "makefile"}
+        for fn in file_names
+    )
+    lic_obj = repo_meta.get("license") or {}
+    spdx_id = lic_obj.get("spdx_id") or "NONE"
+    has_license = (spdx_id not in ("NONE", "NOASSERTION", "")) or ("license" in lower_files) or ("license.md" in lower_files)
+    has_readme = any(fn.lower().startswith("readme") for fn in file_names)
+
+    checks = [
+        GateCheckResult(
+            rule_id="SPRITE-ZT-001",
+            title="Zero-Trust Sprites Connector Attestation",
+            passed=attestation.zero_provider_secrets_in_env,
+            measured_value="0 tokens in /proc/self/environ (Auth Header: NONE)",
+            threshold_value="0 tokens on Sprite microVM",
+            severity="none" if attestation.zero_provider_secrets_in_env else "error",
+            detail=f"Fetched live GitHub API metadata for {clean_repo} through {client.gateway_root} without exposing OAuth tokens to the VM.",
+        ),
+        GateCheckResult(
+            rule_id="GH-SEC-002",
+            title="Root Tree Secret & Key-File Hygiene",
+            passed=(len(secret_leaks) == 0),
+            measured_value=f"{len(secret_leaks)} exposed secret files",
+            threshold_value="0 committed .env / private key files",
+            severity="none" if len(secret_leaks) == 0 else "error",
+            detail="No raw .env or private key files committed in repository root." if not secret_leaks else f"Exposed files found: {secret_leaks}",
+        ),
+        GateCheckResult(
+            rule_id="GH-VERIF-003",
+            title="Automated Verification / CI Harness Presence",
+            passed=has_tests_or_ci,
+            measured_value="Detected in root tree" if has_tests_or_ci else "Missing test/CI manifest",
+            threshold_value="Tests or CI workflow present",
+            severity="none" if has_tests_or_ci else "warning",
+            detail=f"Scanned {len(file_names)} root entries ({', '.join(file_names[:8])}).",
+        ),
+        GateCheckResult(
+            rule_id="GH-GOV-004",
+            title="Open-Source License & Documentation Governance",
+            passed=(has_license and has_readme),
+            measured_value=f"License={spdx_id}, README={has_readme}",
+            threshold_value="SPDX License + README present",
+            severity="none" if (has_license and has_readme) else "warning",
+            detail=f"Stars: {repo_meta.get('stargazers_count', 0)} | Default branch: {repo_meta.get('default_branch', 'main')}",
+        ),
+        GateCheckResult(
+            rule_id="GH-PROV-005",
+            title="Immutable HEAD Commit Provenance Pin",
+            passed=(head_sha != "unknown"),
+            measured_value=f"HEAD={head_sha}",
+            threshold_value="Valid Git commit SHA",
+            severity="none",
+            detail=f"Latest commit by {head_author}: '{head_msg}'",
+        ),
+    ]
+
+    hard_pass = checks[0].passed and checks[1].passed and checks[2].passed
+    verdict = "SHIP_NICE_LIST" if hard_pass else "HOLD_COAL_LIST"
+    sweater_headline = (
+        f"🎅 HO-HO-VERIFIED LIVE! {clean_repo} (@{head_sha}) CERTIFIED ON SANTA'S NICE LIST VIA ZERO-TOKEN GITHUB CONNECTOR!"
+        if hard_pass
+        else f"🧶 COAL ALERT FOR {clean_repo} (@{head_sha}) — MISSING VERIFICATION OR SECRET HYGIENE GATE!"
+    )
+
+    audit_id = f"LIVE-{hashlib.md5((clean_repo + head_sha).encode()).hexdigest()[:8].upper()}"
+    sarif_cert = build_sarif_certificate(audit_id, clean_repo, 0, "LIVE-GITHUB-CONNECTOR-SPEC", checks)
+
+    return {
+        "ok": True,
+        "audit_id": audit_id,
+        "repo": clean_repo,
+        "html_url": repo_meta.get("html_url", f"https://github.com/{clean_repo}"),
+        "description": repo_meta.get("description") or "",
+        "stars": repo_meta.get("stargazers_count", 0),
+        "language": repo_meta.get("language") or "Multi-language",
+        "head_sha": head_sha,
+        "head_commit_message": head_msg,
+        "latency_ms": elapsed_ms,
+        "sprite_kernel": f"{platform.system()} {platform.node()} {platform.release()} {platform.machine()}",
+        "verdict": verdict,
+        "sweater_headline": sweater_headline,
+        "checks": [asdict(c) for c in checks],
+        "sarif_certificate": sarif_cert,
+    }

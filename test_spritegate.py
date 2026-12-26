@@ -88,6 +88,15 @@ class TestSpriteGateHackmas(unittest.TestCase):
             self.assertTrue(probe["ok"])
             self.assertFalse(probe["authorization_header_sent"])
 
+        with urllib.request.urlopen(
+            "http://127.0.0.1:18080/api/audit-live-repo?repo=zuhalsicim/thermogate-sentry-agent",
+            timeout=8,
+        ) as resp:
+            live_audit = json.loads(resp.read().decode("utf-8"))
+            self.assertTrue(live_audit["ok"])
+            self.assertEqual(live_audit["verdict"], "SHIP_NICE_LIST")
+            self.assertEqual(live_audit["sarif_certificate"]["version"], "2.1.0")
+
 
 if __name__ == "__main__":
     unittest.main()
