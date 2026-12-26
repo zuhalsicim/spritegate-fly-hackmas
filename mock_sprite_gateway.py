@@ -175,6 +175,18 @@ def start_mock_gateway_server(host: str = "127.0.0.1", port: int = 7788) -> tupl
                 )
                 return
 
+            if "/box/conn_box_enterprise/2.0/folders/0" in self.path:
+                self._send_json(
+                    200,
+                    {
+                        "type": "folder",
+                        "id": "0",
+                        "name": "Box Enterprise Compliance Vault",
+                        "item_collection": {"total_count": len(BOX_SPECS)},
+                    },
+                )
+                return
+
             if "/box/conn_box_enterprise/2.0/files/" in self.path:
                 parts = self.path.split("/")
                 file_id = parts[-2]

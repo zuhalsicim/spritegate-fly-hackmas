@@ -83,6 +83,11 @@ class TestSpriteGateHackmas(unittest.TestCase):
             body = json.loads(resp.read().decode("utf-8"))
             self.assertEqual(body["verdict"], "HOLD_COAL_LIST")
 
+        with urllib.request.urlopen("http://127.0.0.1:18080/api/live-connector-probe", timeout=8) as resp:
+            probe = json.loads(resp.read().decode("utf-8"))
+            self.assertTrue(probe["ok"])
+            self.assertFalse(probe["authorization_header_sent"])
+
 
 if __name__ == "__main__":
     unittest.main()

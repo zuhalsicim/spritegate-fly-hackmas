@@ -24,6 +24,7 @@ import urllib.error
 import urllib.request
 
 DEFAULT_SPRITES2_GATEWAY = "http://sprite.internal/v1/gateway"
+FALLBACK_SPRITES1_GATEWAY = "https://api.sprites.dev/v1/gateway"
 
 SENSITIVE_KEY_PATTERNS = (
     "GITHUB_TOKEN",
@@ -108,20 +109,32 @@ class SpritesConnectorClient:
     """
 
     def __init__(self, gateway_root: Optional[str] = None, timeout_sec: float = 12.0) -> None:
-        self.gateway_root = (
-            gateway_root
-            or os.environ.get("SPRITE_GATEWAY_URL")
-            or DEFAULT_SPRITES2_GATEWAY
-        ).rstrip("/")
+        explicit = gateway_root or os.environ.get("SPRITE_GATEWAY_URL")
+        self._auto_fallback = explicit is None
+        self.gateway_root = (explicit or DEFAULT_SPRITES2_GATEWAY).rstrip("/")
         self.timeout_sec = timeout_sec
 
-    def discover_connectors(self) -> List[ConnectorStatus]:
-        """Call GET <gateway_root>/list per Sprites 2 specification."""
+    def _get_gateway_list_json(self) -> Dict[str, Any]:
         list_url = f"{self.gateway_root}/list"
-        data = self._raw_json_request("GET", list_url)
+        try:
+            return self._raw_json_request("GET", list_url)
+        except urllib.error.URLError:
+            if self._auto_fallback and self.gateway_root == DEFAULT_SPRITES2_GATEWAY:
+                self.gateway_root = FALLBACK_SPRITES1_GATEWAY
+                self._auto_fallback = False
+                return self._raw_json_request("GET", f"{self.gateway_root}/list")
+            raise
+
+    def discover_connectors(self) -> List[ConnectorStatus]:
+        """Call GET <gateway_root>/list per Sprites 1 / Sprites 2 specification."""
+        data = self._get_gateway_list_json()
 
         results: List[ConnectorStatus] = []
         for item in data.get("connections", []):
+            disp = item.get("display_name") or item.get("provider", "unknown")
+            host = item.get("upstream_host") or item.get("base_api_url") or ""
+            raw_desc = item.get("description") or "Active Fly.io Sprites Connector"
+            desc = f"{disp} ({host}) — {raw_desc}" if host and disp not in raw_desc else raw_desc
             results.append(
                 ConnectorStatus(
                     provider=item.get("provider", "unknown"),
@@ -129,7 +142,7 @@ class SpritesConnectorClient:
                     gateway_base_url=item.get("gateway_base_url"),
                     setup_url=None,
                     manage_url=item.get("manage_url"),
-                    description=item.get("description", "Active Sprites 2 Connector"),
+                    description=desc,
                 )
             )
         for item in data.get("restricted", []):
@@ -220,6 +233,72 @@ class SpritesConnectorClient:
         clean_path = path.lstrip("/")
         target_url = f"{status.gateway_base_url.rstrip('/')}/{clean_path}"
         return self._raw_json_request(method, target_url, payload=payload)
+
+    def probe_live_connector(self) -> Dict[str, Any]:
+        """
+        Executes a live, zero-Authorization-header API call through the first
+        connected Fly.io Sprites Connector to prove hardware-isolated credential
+        brokering inside the Sprite microVM.
+        """
+        import platform
+        import time
+
+        data = self._get_gateway_list_json()
+        connections = data.get("connections", [])
+        if not connections:
+            return {
+                "ok": False,
+                "error": "No connected Sprites Connectors found on gateway.",
+                "gateway_root": self.gateway_root,
+            }
+
+        target = connections[0]
+        provider = target.get("provider", "unknown")
+        display_name = target.get("display_name") or provider
+        gw_base = (target.get("gateway_base_url") or "").rstrip("/")
+        upstream = target.get("upstream_host") or target.get("base_api_url") or ""
+
+        # Determine safe read-only verification endpoint for the connected provider
+        test_url = (target.get("provider_info") or {}).get("test_url") or ""
+        base_api = (target.get("base_api_url") or "").rstrip("/")
+        if test_url and base_api and test_url.startswith(base_api):
+            probe_path = test_url[len(base_api):]
+        elif provider == "github":
+            probe_path = "/user"
+        elif provider == "box":
+            probe_path = "/2.0/folders/0"
+        else:
+            probe_path = "/v1/apps?org_slug=zuhal-karadavut"
+
+        full_url = f"{gw_base}/{probe_path.lstrip('/')}"
+        headers = {
+            "Accept": "application/json",
+            "User-Agent": "SpriteGate-ZeroTrust-LiveProbe/1.0",
+        }
+        assert "Authorization" not in headers
+
+        t0 = time.perf_counter()
+        req = urllib.request.Request(full_url, headers=headers, method="GET")
+        with urllib.request.urlopen(req, timeout=self.timeout_sec) as resp:
+            elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            raw = resp.read().decode("utf-8")
+            sprites_req_id = resp.headers.get("x-sprites-request-id")
+            status_code = resp.status
+
+        parsed_body = json.loads(raw) if raw.strip() else {}
+        return {
+            "ok": True,
+            "provider": provider,
+            "display_name": display_name,
+            "upstream_host": upstream,
+            "gateway_url_called": full_url,
+            "authorization_header_sent": False,
+            "http_status": status_code,
+            "latency_ms": elapsed_ms,
+            "sprites_request_id": sprites_req_id,
+            "sprite_kernel": f"{platform.system()} {platform.node()} {platform.release()} {platform.machine()}",
+            "response_preview": parsed_body,
+        }
 
     def _raw_json_request(
         self,
