@@ -197,6 +197,19 @@ def start_mock_gateway_server(host: str = "127.0.0.1", port: int = 7788) -> tupl
                     self._send_json(404, {"error": "Box file not found"})
                 return
 
+            if self.path.endswith("/github/conn_gh_sciml/user"):
+                self._send_json(
+                    200,
+                    {
+                        "login": "zuhalsicim",
+                        "name": "Zuhal Karadavut",
+                        "html_url": "https://github.com/zuhalsicim",
+                        "public_repos": 12,
+                        "type": "User",
+                    },
+                )
+                return
+
             if "/github/conn_gh_sciml/repos/" in self.path and "/pulls/" in self.path:
                 pr_num = int(self.path.rstrip("/").split("/")[-1])
                 pr = GITHUB_PRS.get(pr_num)

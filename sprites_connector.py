@@ -252,7 +252,10 @@ class SpritesConnectorClient:
                 "gateway_root": self.gateway_root,
             }
 
-        target = connections[0]
+        # Prefer official GitHub or Box OAuth connectors when connected!
+        priority = {"github": 0, "box": 1, "openrouter": 2}
+        ordered = sorted(connections, key=lambda c: priority.get(c.get("provider", ""), 9))
+        target = ordered[0]
         provider = target.get("provider", "unknown")
         display_name = target.get("display_name") or provider
         gw_base = (target.get("gateway_base_url") or "").rstrip("/")
@@ -261,12 +264,12 @@ class SpritesConnectorClient:
         # Determine safe read-only verification endpoint for the connected provider
         test_url = (target.get("provider_info") or {}).get("test_url") or ""
         base_api = (target.get("base_api_url") or "").rstrip("/")
-        if test_url and base_api and test_url.startswith(base_api):
-            probe_path = test_url[len(base_api):]
-        elif provider == "github":
+        if provider == "github":
             probe_path = "/user"
         elif provider == "box":
             probe_path = "/2.0/folders/0"
+        elif test_url and base_api and test_url.startswith(base_api):
+            probe_path = test_url[len(base_api):]
         else:
             probe_path = "/v1/apps?org_slug=zuhal-karadavut"
 
@@ -286,6 +289,18 @@ class SpritesConnectorClient:
             status_code = resp.status
 
         parsed_body = json.loads(raw) if raw.strip() else {}
+        if provider == "github" and isinstance(parsed_body, dict) and "login" in parsed_body:
+            parsed_body = {
+                "login": parsed_body.get("login"),
+                "name": parsed_body.get("name"),
+                "html_url": parsed_body.get("html_url"),
+                "public_repos": parsed_body.get("public_repos"),
+                "type": parsed_body.get("type"),
+                "all_active_sprite_connectors": [
+                    f"{c.get('provider')} ({c.get('display_name') or c.get('upstream_host')})"
+                    for c in connections
+                ],
+            }
         return {
             "ok": True,
             "provider": provider,
